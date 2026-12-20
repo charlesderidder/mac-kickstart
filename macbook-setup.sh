@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_VERSION="1.1.0"
+REPO_RAW_URL="https://raw.githubusercontent.com/charlesderidder/mac-kickstart/main"
+SCRIPT_URL="${REPO_RAW_URL}/macbook-setup.sh"
+
 CONFIG_DIR="${HOME}/.config/mac-kickstart"
 MARKER_FILE="${CONFIG_DIR}/setup_done"
+LOCAL_SCRIPT_PATH="${CONFIG_DIR}/macbook-setup.sh"
+UPDATE_BIN_DIR="${HOME}/.local/bin"
+UPDATE_CMD_PATH="${UPDATE_BIN_DIR}/update"
 TMP_BREWFILE=""
+TMP_REMOTE_SCRIPT=""
 
 cleanup() {
   if [[ -n "$TMP_BREWFILE" && -f "$TMP_BREWFILE" ]]; then
     rm -f "$TMP_BREWFILE"
+  fi
+  if [[ -n "$TMP_REMOTE_SCRIPT" && -f "$TMP_REMOTE_SCRIPT" ]]; then
+    rm -f "$TMP_REMOTE_SCRIPT"
   fi
 }
 trap cleanup EXIT
@@ -43,6 +54,64 @@ ask_yes_no() {
   fi
 
   [[ "$reply" == "j" || "$reply" == "ja" || "$reply" == "y" || "$reply" == "yes" ]]
+}
+
+install_update_command() {
+  mkdir -p "$CONFIG_DIR" "$UPDATE_BIN_DIR"
+
+  # Lokale kopie van het huidige script bewaren (of verse downloaden)
+  if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    cp "${BASH_SOURCE[0]}" "$LOCAL_SCRIPT_PATH"
+  else
+    curl -fsSL --max-time 10 "$SCRIPT_URL" -o "$LOCAL_SCRIPT_PATH" 2>/dev/null || true
+  fi
+  chmod +x "$LOCAL_SCRIPT_PATH" 2>/dev/null || true
+
+  cat <<'EOF' > "$UPDATE_CMD_PATH"
+#!/usr/bin/env bash
+set -euo pipefail
+exec /bin/bash "${HOME}/.config/mac-kickstart/macbook-setup.sh" --maintain "$@"
+EOF
+  chmod +x "$UPDATE_CMD_PATH"
+
+  if [[ ":${PATH}:" != *":${UPDATE_BIN_DIR}:"* ]]; then
+    touch "${HOME}/.zshrc"
+    if ! grep -q 'HOME/.local/bin' "${HOME}/.zshrc"; then
+      printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "${HOME}/.zshrc"
+    fi
+    export PATH="${UPDATE_BIN_DIR}:${PATH}"
+  fi
+
+  log "Commando 'update' geïnstalleerd op ${UPDATE_CMD_PATH}."
+}
+
+check_for_script_update() {
+  if [[ "${SKIP_SELF_UPDATE:-0}" == "1" ]]; then
+    return 0
+  fi
+
+  if ! command -v curl >/dev/null 2>&1; then
+    return 0
+  fi
+
+  TMP_REMOTE_SCRIPT="$(mktemp -t mac-kickstart.XXXXXX)"
+  if ! curl -fsSL --connect-timeout 3 --max-time 8 "$SCRIPT_URL" -o "$TMP_REMOTE_SCRIPT" 2>/dev/null; then
+    return 0
+  fi
+
+  local remote_version
+  remote_version="$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)".*/\1/p' "$TMP_REMOTE_SCRIPT" | head -n 1)"
+
+  if [[ -n "$remote_version" && "$remote_version" != "$SCRIPT_VERSION" ]]; then
+    log "Nieuwere scriptversie gevonden op GitHub: v${remote_version} (huidig: v${SCRIPT_VERSION})."
+    if ask_yes_no "Nieuwe scriptversie downloaden en direct gebruiken?" "j"; then
+      mkdir -p "$CONFIG_DIR"
+      cp "$TMP_REMOTE_SCRIPT" "$LOCAL_SCRIPT_PATH"
+      chmod +x "$LOCAL_SCRIPT_PATH"
+      export SKIP_SELF_UPDATE=1
+      exec /bin/bash "$LOCAL_SCRIPT_PATH" "$@"
+    fi
+  fi
 }
 
 ensure_xcode() {
@@ -85,13 +154,11 @@ update_system() {
 clean_system() {
   log "Start opschonen van macOS..."
 
-  # Prullenbak legen
   if ask_yes_no "Prullenbak (~/.Trash) definitief legen?" "j"; then
     rm -rf "${HOME}/.Trash/"* 2>/dev/null || true
     echo "Prullenbak geleegd."
   fi
 
-  # Oude Homebrew-downloads en caches
   load_brew_env
   if command -v brew >/dev/null 2>&1; then
     log "Homebrew-cache en oude versies opruimen..."
@@ -99,19 +166,16 @@ clean_system() {
     brew doctor || true
   fi
 
-  # Oude .dmg-installers in Downloads opruimen (optioneel)
   if ask_yes_no "Oude .dmg-bestanden (>30 dagen) uit Downloads verwijderen?" "n"; then
     find "${HOME}/Downloads" -maxdepth 1 -type f -name "*.dmg" -mtime +30 -print -delete 2>/dev/null || true
     echo "Oude .dmg-bestanden opgeruimd."
   fi
 
-  # Gebruikerscaches (veilige opschoning van losse cache-mappen)
-  if ask_yes_no "Gebruikerscaches (~Library/Caches) opruimen? (apps bouwen dit zelf weer op)" "n"; then
+  if ask_yes_no "Gebruikerscaches (~/Library/Caches) opruimen? (apps bouwen dit zelf weer op)" "n"; then
     rm -rf "${HOME}/Library/Caches/"* 2>/dev/null || true
     echo "Gebruikerscaches opgeruimd."
   fi
 
-  # DNS-cache en Quick Look resetten
   log "DNS-cache en Quick Look resetten..."
   sudo dscacheutil -flushcache || true
   sudo killall -HUP mDNSResponder || true
@@ -219,26 +283,27 @@ run_first_time_setup() {
     apply_macos_defaults
   fi
 
-  mkdir -p "$CONFIG_DIR"
+  install_update_command
   date '+%Y-%m-%d %H:%M:%S' > "$MARKER_FILE"
-  log "Eerste setup afgerond en opgeslagen. Volgende keer start direct het menu."
+  log "Eerste setup afgerond. Je kunt voortaan ook 'update' typen in Terminal."
 }
 
 show_menu() {
   while true; do
     echo ""
     echo "======================================"
-    echo "          mac-kickstart Menu          "
+    echo "      mac-kickstart Menu (v${SCRIPT_VERSION})      "
     echo "======================================"
     echo "1) Volledig onderhoud (updates + opschonen)"
     echo "2) Alleen updaten (macOS, Homebrew & App Store)"
     echo "3) Alleen opschonen (prullenbak, caches, DNS)"
     echo "4) Software selecteren & installeren"
     echo "5) Basis macOS-voorkeuren toepassen"
-    echo "6) Afsluiten"
+    echo "6) 'update'-commando opnieuw installeren"
+    echo "7) Afsluiten"
     echo "--------------------------------------"
-    printf "Maak een keuze [1-6]: " > /dev/tty
-    read -r choice < /dev/tty || choice="6"
+    printf "Maak een keuze [1-7]: " > /dev/tty
+    read -r choice < /dev/tty || choice="7"
 
     case "$choice" in
       1) full_maintenance ;;
@@ -246,13 +311,15 @@ show_menu() {
       3) clean_system ;;
       4) install_software_interactive ;;
       5) apply_macos_defaults ;;
-      6) log "Afgesloten."; exit 0 ;;
-      *) echo "Ongeldige keuze, kies 1 t/m 6." ;;
+      6) install_update_command ;;
+      7) log "Afgesloten."; exit 0 ;;
+      *) echo "Ongeldige keuze, kies 1 t/m 7." ;;
     esac
   done
 }
 
-# Directe vlaggen ondersteunen
+check_for_script_update "$@"
+
 case "${1:-}" in
   --update)
     update_system
@@ -268,7 +335,6 @@ case "${1:-}" in
     ;;
 esac
 
-# Eerste keer -> automatische vragen, daarna -> menu
 if [[ ! -f "$MARKER_FILE" ]]; then
   run_first_time_setup
 else
