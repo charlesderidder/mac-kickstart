@@ -14,3 +14,11 @@ Open **Terminal** op de nieuwe MacBook en voer het volgende commando uit:
 
 ```bash
 curl -fsSL [https://raw.githubusercontent.com/charlesderidder/mac-kickstart/main/macbook-setup.sh](https://raw.githubusercontent.com/charlesderidder/mac-kickstart/main/macbook-setup.sh) | bash
+
+
+```
+
+Updaten: te gebruiken als de installatie is uitgevoerd
+
+```bash
+curl -fsSL [./macbook-setup.sh --update](./macbook-setup.sh --update) | bash
