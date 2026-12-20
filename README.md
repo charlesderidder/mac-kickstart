@@ -21,4 +21,4 @@ curl -fsSL [https://raw.githubusercontent.com/charlesderidder/mac-kickstart/main
 Updaten: te gebruiken als de installatie is uitgevoerd
 
 ```bash
-curl -fsSL [./macbook-setup.sh --update](./macbook-setup.sh --update) | bash
+./macbook-setup.sh --update
